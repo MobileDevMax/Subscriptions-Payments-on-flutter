@@ -1,0 +1,200 @@
+import 'dart:async';
+import 'package:flutter/material.dart';
+import 'package:in_app_purchase/in_app_purchase.dart';
+
+void main() => runApp(MyApp());
+
+class MyApp extends StatelessWidget {
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Subscriptions & Payments',
+      theme: ThemeData(primarySwatch: Colors.blue),
+      home: SubscriptionPage(),
+    );
+  }
+}
+
+class SubscriptionPage extends StatefulWidget {
+  @override
+  _SubscriptionPageState createState() => _SubscriptionPageState();
+}
+
+class _SubscriptionPageState extends State<SubscriptionPage> {
+  final InAppPurchase _iap = InAppPurchase.instance;
+  late StreamSubscription<List<PurchaseDetails>> _purchaseStreamSubscription;
+
+  bool _isStoreAvailable = false;
+  List<ProductDetails> _products = [];
+  List<PurchaseDetails> _purchases = [];
+  String? _productQueryError;
+
+  static const String _kMonthlySubscriptionId = 'monthly_subscription';
+  static const String _kYearlySubscriptionId = 'yearly_subscription';
+
+  @override
+  void initState() {
+    super.initState();
+    _purchaseStreamSubscription = _iap.purchaseStream.listen(
+      _onPurchaseUpdated,
+      onError: (error) => print('Purchase stream error: $error'),
+    );
+    // Initialize store and products
+    _initializeStore();
+  }
+
+  @override
+  void dispose() {
+    _purchaseStreamSubscription.cancel();
+    super.dispose();
+  }
+
+
+  Future<void> _initializeStore() async {
+    await _checkStoreAvailability();
+    if (_isStoreAvailable) {
+      await _fetchProductDetails();
+      await _loadPastPurchases();
+    }
+  }
+
+  Future<void> _checkStoreAvailability() async {
+    final available = await _iap.isAvailable();
+    setState(() {
+      _isStoreAvailable = available;
+    });
+  }
+
+  Future<void> _fetchProductDetails() async {
+    final Set<String> productIds = {
+      _kMonthlySubscriptionId,
+      _kYearlySubscriptionId,
+    };
+    final ProductDetailsResponse response = await _iap.queryProductDetails(
+      productIds,
+    );
+
+    if (response.error != null) {
+      setState(() => _productQueryError = response.error!.message);
+      return;
+    }
+
+    if (response.productDetails.isEmpty) {
+      setState(() => _productQueryError = 'No products found');
+      return;
+    }
+
+    setState(() => _products = response.productDetails);
+  }
+
+  Future<void> _loadPastPurchases() async {
+    final QueryPurchaseDetailsResponse response =
+        await _iap.queryPastPurchases();
+
+    if (response.error != null) {
+      print('Error fetching past purchases: ${response.error}');
+      return;
+    }
+
+    setState(() => _purchases = response.pastPurchases);
+  }
+
+  void _onPurchaseUpdated(List<PurchaseDetails> purchaseDetailsList) async {
+    for (var purchase in purchaseDetailsList) {
+      switch (purchase.status) {
+        case PurchaseStatus.pending:
+          break;
+        case PurchaseStatus.error:
+          print('Purchase error: ${purchase.error}');
+          break;
+        case PurchaseStatus.purchased:
+        case PurchaseStatus.restored:
+          await _iap.completePurchase(purchase);
+          setState(() => _purchases.add(purchase));
+          break;
+        default:
+          break;
+      }
+    }
+  }
+
+  bool isSubscribed(String productId) {
+    return _purchases.any(
+      (purchase) =>
+          purchase.productID == productId &&
+          purchase.status == PurchaseStatus.purchased,
+    );
+  }
+
+  void buyProduct(ProductDetails productDetails) async {
+    final PurchaseParam purchaseParam = PurchaseParam(
+      productDetails: productDetails,
+    );
+
+    try {
+      await _iap.buyNonConsumable(purchaseParam: purchaseParam);
+    } catch (e) {
+      print('Error initiating purchase: $e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text('Subscriptions & Payments')),
+      body: Padding(
+        padding: const EdgeInsets.all(16.0),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (!_isStoreAvailable) Center(child: Text('Store not available')),
+            if (_productQueryError != null)
+              Center(
+                child: Text('Error loading products: $_productQueryError'),
+              ),
+            if (_products.isNotEmpty)
+              Expanded(
+                child: ListView.builder(
+                  itemCount: _products.length,
+                  itemBuilder: (context, index) {
+                    final product = _products[index];
+                    final activeSub = isSubscribed(product.id);
+                    return Card(
+                      child: ListTile(
+                        title: Text(product.title),
+                        subtitle: Text(product.description),
+                        trailing: ElevatedButton(
+                          onPressed:
+                              activeSub ? null : () => buyProduct(product),
+                          child: Text(
+                            activeSub ? 'Active' : 'Buy for ${product.price}',
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            SizedBox(height: 20),
+            Text(
+              'Purchase History:',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            Expanded(
+              child: ListView.builder(
+                itemCount: _purchases.length,
+                itemBuilder: (context, index) {
+                  final purchase = _purchases[index];
+                  return ListTile(
+                    title: Text('Purchase of ${purchase.productID}'),
+                    subtitle: Text('Status:${purchase.status}'),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
